@@ -28,6 +28,7 @@ from pants_backend_clojure.goals.repl import (
 from pants_backend_clojure.goals.repl import rules as repl_rules
 from pants_backend_clojure.namespace_analysis import rules as namespace_analysis_rules
 from pants_backend_clojure.target_types import (
+    ClojureDeployJarTarget,
     ClojureSourcesGeneratorTarget,
     ClojureSourceTarget,
     ClojureTestsGeneratorTarget,
@@ -53,6 +54,8 @@ def rule_runner() -> RuleRunner:
             ClojureSourcesGeneratorTarget,
             ClojureTestTarget,
             ClojureTestsGeneratorTarget,
+            ClojureDeployJarTarget,
+            GenericTarget,
             JvmArtifactTarget,
             JavaSourcesGeneratorTarget,
         ],
@@ -1309,6 +1312,96 @@ def test_repl_source_roots_are_those_of_pants(
     rule_runner: RuleRunner, options: list[str], files: dict[str, str], address: Address, source_roots: list[str]
 ) -> None:
     assert _source_roots_of_repl(rule_runner, files, address, options) == source_roots
+
+
+_HERMETIC = "--no-clojure-repl-load-resolve-sources"
+
+
+def _repl_of_an_app(
+    rule_runner: RuleRunner, repl_type: type[ReplImplementation], addresses: Iterable[Address], options: Iterable[str] = ()
+) -> ReplRequest:
+    """The REPL of some targets of a project that is laid out as `pants repl app::` finds it.
+
+    `app:app` is a deploy jar and `app:group` a target that is not JVM code: neither has a
+    classpath provider. `app/src/app:lib` is the code, and `other:lib` code that nothing depends on.
+    """
+    write_clojure_project(
+        rule_runner,
+        {
+            "app/BUILD": "clojure_deploy_jar(name='app', main='app.core', dependencies=['app/src/app:lib'])\ntarget(name='group')\n",
+            "app/src/app/BUILD": _LIB,
+            "app/src/app/core.clj": "(ns app.core (:gen-class))\n(defn -main [& _])\n",
+            "other/BUILD": _LIB,
+            "other/other.clj": "(ns other)\n",
+        },
+    )
+    rule_runner.set_options(
+        [
+            f"--jvm-resolves={JVM_RESOLVES!r}",
+            "--jvm-default-resolve=jvm-default",
+            "--source-root-patterns=['app/src', 'other']",
+            _CLOJARS,
+            *options,
+        ],
+        env_inherit=PYTHON_BOOTSTRAP_ENV,
+    )
+    return rule_runner.request(ReplRequest, [repl_type(targets=tuple(rule_runner.get_target(address) for address in addresses))])
+
+
+def _classpath_of(request: ReplRequest) -> list[str]:
+    return request.args[request.args.index("-cp") + 1].split(":")
+
+
+_APP_JAR = Address("app", target_name="app")
+_APP_GROUP = Address("app", target_name="group")
+_APP_CODE = Address("app/src/app", target_name="lib", relative_file_path="core.clj")
+
+
+@pytest.mark.parametrize("repl_type", [ClojureRepl, ClojureNRepl])
+def test_repl_leaves_out_targets_that_have_no_classpath(rule_runner: RuleRunner, repl_type: type[ReplImplementation]) -> None:
+    """`pants repl app::` matches the deploy jar of the project with its code, and starts.
+
+    It used to fail with `ClasspathSourceMissing`: every target given was made a root of the
+    classpath, and no classpath provider takes a `clojure_deploy_jar` or a generic `target`.
+    """
+    request = _repl_of_an_app(rule_runner, repl_type, [_APP_JAR, _APP_GROUP, _APP_CODE], [_HERMETIC])
+
+    classpath = _classpath_of(request)
+    assert classpath[0] == "app/src"
+    assert "other" not in classpath
+    assert any("org.clojure_clojure" in entry for entry in classpath)
+
+
+def test_repl_of_a_deploy_jar_alone_loads_its_resolve(rule_runner: RuleRunner) -> None:
+    """A target without a classpath still says which resolve the REPL is of.
+
+    With `load_resolve_sources` (the default) the REPL of a deploy jar has every Clojure source
+    of the jar's resolve, as the REPL of any other target of that resolve has.
+    """
+    request = _repl_of_an_app(rule_runner, ClojureRepl, [_APP_JAR])
+
+    classpath = _classpath_of(request)
+    assert classpath[:2] == ["app/src", "other"]
+    assert any("org.clojure_clojure" in entry for entry in classpath)
+
+
+@pytest.mark.parametrize(
+    ("addresses", "options"),
+    [
+        # The jar's resolve is not loaded, and the jar itself has no classpath.
+        pytest.param([_APP_JAR], [_HERMETIC], id="deploy-jar-hermetic"),
+        # A target that is not JVM code names no resolve to load.
+        pytest.param([_APP_GROUP], [], id="not-jvm-code"),
+    ],
+)
+def test_repl_of_nothing_that_has_a_classpath_says_so(rule_runner: RuleRunner, addresses: list[Address], options: list[str]) -> None:
+    """Without this the REPL starts on an empty classpath, and only says `clojure.main` is missing."""
+    with pytest.raises(ExecutionError) as exc_info:
+        _repl_of_an_app(rule_runner, ClojureRepl, addresses, options)
+
+    message = str(exc_info.value)
+    assert "None of the targets given to `pants repl` can be put on a classpath" in message
+    assert str(addresses[0]) in message
 
 
 def test_repl_does_not_analyse_the_code_to_start() -> None:

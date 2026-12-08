@@ -11,10 +11,11 @@ from pants.engine.fs import MergeDigests
 from pants.engine.internals.graph import find_all_targets, transitive_targets
 from pants.engine.intrinsics import merge_digests
 from pants.engine.rules import collect_rules, concurrently, implicitly, rule
-from pants.engine.target import AllTargets, Target, TransitiveTargetsRequest
+from pants.engine.target import AllTargets, Target, TargetFilesGenerator, TransitiveTargetsRequest
 from pants.engine.unions import UnionRule
 from pants.jvm.classpath import Classpath
 from pants.jvm.classpath import classpath as classpath_get
+from pants.jvm.compile import ClasspathEntryRequestFactory
 from pants.jvm.jdk_rules import JdkEnvironment, JdkRequest, prepare_jdk_environment
 from pants.jvm.resolve import jvm_tool
 from pants.jvm.resolve.common import ArtifactRequirement, ArtifactRequirements
@@ -291,6 +292,29 @@ async def _gather_source_roots(addresses: Addresses) -> set[str]:
     return {source_root.path for source_root in roots.path_to_root.values()}
 
 
+def _goes_on_a_classpath(target: Target, factory: ClasspathEntryRequestFactory) -> bool:
+    """Whether some classpath provider makes a classpath entry of `target`.
+
+    A REPL is asked for with whatever targets the specs match: `pants repl dir::` also names the
+    `clojure_deploy_jar` of the directory, and any target there that is not JVM code at all. Pants
+    builds a classpath only from roots that a provider takes, and fails on any other, so those are
+    left out first. What a target is asked here is what `ClasspathEntryRequestFactory` asks each
+    member of a root (`classify_impl` in pants.jvm.compile).
+    """
+    for impl in factory.impls:
+        generator_sources = factory.generator_sources.get(impl) or frozenset()
+        if (
+            any(field_set.is_applicable(target) for field_set in impl.field_sets)
+            or any(target.has_field(field) for field in generator_sources)
+            or (
+                isinstance(target, TargetFilesGenerator)
+                and any(field in target.generated_target_cls.core_fields for field in generator_sources)
+            )
+        ):
+            return True
+    return False
+
+
 def _jdk_requests_for(targets: Iterable[Target]) -> tuple[JdkRequest, ...]:
     """The distinct JDKs the given targets name, in order of first appearance.
 
@@ -323,38 +347,40 @@ async def _prepare_repl_setup(
     addresses: Addresses,
     load_resolve_sources: bool,
     jvm: JvmSubsystem,
+    classpath_entry_request_factory: ClasspathEntryRequestFactory,
 ) -> _ReplSetup:
     """Prepare common REPL setup for all REPL implementations.
 
     This function handles:
-    1. Address resolution (with load_resolve_sources logic)
-    2. Gathering classpath, transitive targets, and source roots
+    1. Address resolution (leaving out targets that go on no classpath, then the
+       load_resolve_sources logic)
+    2. Gathering classpath and source roots
     3. Choosing the JDK, from the requested targets
 
     Args:
         addresses: Initial addresses to create REPL for
         load_resolve_sources: Whether to load all sources in the resolve
         jvm: JVM subsystem for resolve information
+        classpath_entry_request_factory: The classpath providers, to tell which targets have one
 
     Returns:
         _ReplSetup containing all common setup data
     """
-    # Determine addresses to load
-    addresses_to_load = addresses
     # The targets the user asked for, as opposed to everything that is loaded along with them.
-    requested_targets: tuple[Target, ...] | None = None
+    # They choose the resolve and the JDK, whether or not they go on the classpath themselves.
+    requested_targets = (await transitive_targets(TransitiveTargetsRequest(addresses), **implicitly())).roots
+
+    # Only the targets that a classpath provider takes are roots of the classpath: a
+    # `clojure_deploy_jar` that `dir::` matched is not, nor is a target that is not JVM code.
+    addresses_to_load = Addresses(tgt.address for tgt in requested_targets if _goes_on_a_classpath(tgt, classpath_entry_request_factory))
 
     # If load_resolve_sources is enabled, expand to all targets in the resolve
     if load_resolve_sources and addresses:
-        # Get transitive targets to determine the resolve
-        initial_transitive = await transitive_targets(TransitiveTargetsRequest(addresses), **implicitly())
-        requested_targets = initial_transitive.roots
-
-        # Find the resolve from the first root target. Requested targets from two resolves do
-        # not get this far in one piece: building their classpath below fails, with a Pants
+        # Find the resolve from the first requested target. Requested targets from two resolves
+        # do not get this far in one piece: building their classpath below fails, with a Pants
         # error that names both resolves.
         resolve_name = None
-        for tgt in initial_transitive.roots:
+        for tgt in requested_targets:
             if tgt.has_field(JvmResolveField):
                 resolve_name = tgt[JvmResolveField].normalized_value(jvm)
                 break
@@ -363,22 +389,28 @@ async def _prepare_repl_setup(
         if resolve_name:
             all_tgts = await find_all_targets(**implicitly())
             resolve_addresses = await _get_all_clojure_targets_in_resolve(all_tgts, jvm, resolve_name)
-            # Merge with original addresses to ensure they're included
-            addresses_to_load = Addresses(sorted(set(addresses) | set(resolve_addresses)))
+            # Merge with the requested addresses to ensure they're included
+            addresses_to_load = Addresses(sorted(set(addresses_to_load) | set(resolve_addresses)))
 
-    # Get classpath, transitive targets, and source roots using the (possibly expanded) addresses
-    classpath, trans_targets, source_roots = await concurrently(
+    # Targets were given, and nothing of them or of their resolve is JVM code to load. A REPL
+    # started on that has no Clojure on its classpath, and all it says is that `clojure.main`
+    # is missing.
+    if addresses and not addresses_to_load:
+        raise ValueError(
+            "None of the targets given to `pants repl` can be put on a classpath:\n\n"
+            + "\n".join(f"  * {tgt.address}\t({tgt.alias})" for tgt in requested_targets)
+            + "\n\nGive it Clojure source or test targets, such as a directory of them (`path/to/dir::`)."
+        )
+
+    # Get classpath and source roots using the (possibly expanded) addresses
+    classpath, source_roots = await concurrently(
         classpath_get(**implicitly({addresses_to_load: Addresses})),
-        transitive_targets(TransitiveTargetsRequest(addresses_to_load), **implicitly()),
         _gather_source_roots(addresses_to_load),
     )
 
-    # The JDK comes from the requested targets only. With load_resolve_sources, the roots of
-    # `trans_targets` are the requested targets plus every Clojure target in the resolve, in
-    # address order, and the alphabetically first of those has no say in which JDK the user
-    # wants.
-    if requested_targets is None:
-        requested_targets = trans_targets.roots
+    # The JDK comes from the requested targets only. With load_resolve_sources, every Clojure
+    # target in the resolve is loaded as well, and the alphabetically first of those has no say
+    # in which JDK the user wants.
     # If the requested targets name different JDKs, use the newest, as Pants' Scala REPL does.
     jdks = await concurrently(
         prepare_jdk_environment(**implicitly({jdk_request: JdkRequest})) for jdk_request in _jdk_requests_for(requested_targets)
@@ -408,6 +440,7 @@ async def create_clojure_repl_request(
     bash: BashBinary,
     clojure_repl_subsystem: ClojureReplSubsystem,
     jvm: JvmSubsystem,
+    classpath_entry_request_factory: ClasspathEntryRequestFactory,
 ) -> ReplRequest:
     """Create ReplRequest for standard Clojure REPL."""
     # Use shared setup logic
@@ -415,6 +448,7 @@ async def create_clojure_repl_request(
         repl.addresses,
         clojure_repl_subsystem.load_resolve_sources,
         jvm,
+        classpath_entry_request_factory,
     )
 
     # For run_in_workspace=True, don't include source files in digest - they'll be
@@ -458,6 +492,7 @@ async def create_nrepl_request(
     clojure_repl_subsystem: ClojureReplSubsystem,
     nrepl_subsystem: NReplSubsystem,
     jvm: JvmSubsystem,
+    classpath_entry_request_factory: ClasspathEntryRequestFactory,
 ) -> ReplRequest:
     """Create ReplRequest for nREPL server."""
     # Use shared setup logic
@@ -465,6 +500,7 @@ async def create_nrepl_request(
         repl.addresses,
         clojure_repl_subsystem.load_resolve_sources,
         jvm,
+        classpath_entry_request_factory,
     )
 
     # Get nREPL artifact requirement
@@ -543,6 +579,7 @@ async def create_rebel_repl_request(
     clojure_repl_subsystem: ClojureReplSubsystem,
     rebel_subsystem: RebelSubsystem,
     jvm: JvmSubsystem,
+    classpath_entry_request_factory: ClasspathEntryRequestFactory,
 ) -> ReplRequest:
     """Create ReplRequest for Rebel Readline REPL."""
     # Use shared setup logic
@@ -550,6 +587,7 @@ async def create_rebel_repl_request(
         repl.addresses,
         clojure_repl_subsystem.load_resolve_sources,
         jvm,
+        classpath_entry_request_factory,
     )
 
     # The JARs of Rebel Readline, as its lockfile has them. They come after the JARs of the

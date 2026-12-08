@@ -175,6 +175,9 @@ Each item is something that can change or break an existing repository.
   output instead of the path of a temp file.
 - `pants check` loads a file that has no `ns` form by its path, and names a file with several
   `ns` forms by the one at its path.
+- `pants repl dir::` no longer fails with `ClasspathSourceMissing` when the specs also match a
+  `clojure_deploy_jar`, or a target that is not JVM code. Targets that no classpath provider
+  takes are left out of the REPL's classpath.
 - `pants repl` takes its JDK from the requested targets, not from the alphabetically first
   Clojure target of the resolve.
 - A top-level `src/` or `test/` gets the inferred dependency on its sibling `resources/`.

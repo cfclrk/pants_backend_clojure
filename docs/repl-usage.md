@@ -131,6 +131,11 @@ The classpath of a REPL is, in this order:
    last, so a library that the code and the shell both have is the code's. Rebel Readline brings the
    Clojure it was built with, 1.8.0, and the REPL runs the Clojure of your resolve all the same.
 
+A target that has no classpath of its own is left out, so `pants repl path/to/project::` works
+when the directory also holds a `clojure_deploy_jar`, or targets that are not JVM code. Such a
+target still has a say in the resolve and the JDK of the REPL. `pants repl` stops with an error
+when targets are given and none of them, nor anything loaded with them, can go on a classpath.
+
 Which targets are loaded depends on `[clojure-repl].load_resolve_sources`:
 
 - **On (the default):** the targets given, and every other `clojure_source` and `clojure_test`
