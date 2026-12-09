@@ -1,4 +1,4 @@
-PLUGIN_VERSION = "0.3.0"
+PLUGIN_VERSION = "0.4.0"
 
 # The lockfiles of the JVM tools that the plugin runs. They are read as resources of the package
 # (`importlib.resources`), so the sources depend on them: that is what puts them beside the code

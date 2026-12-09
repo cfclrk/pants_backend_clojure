@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-09
+
 This release comes from a review of the whole plugin. Most of it is fixes, and several of
 them change what a build does. Read "Upgrading" before you take it.
 

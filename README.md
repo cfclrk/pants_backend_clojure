@@ -65,7 +65,7 @@ Add the plugin to your `pants.toml`:
 ```toml
 [GLOBAL]
 pants_version = "2.33.2"
-plugins = ["pants-backend-clojure==0.3.0"]
+plugins = ["pants-backend-clojure==0.4.0"]
 backend_packages = [
     "pants_backend_clojure",
 ]
@@ -676,7 +676,7 @@ Then in the consuming project's `pants.toml`:
 
 ```toml
 [GLOBAL]
-plugins = ["pants-backend-clojure==0.3.0"]
+plugins = ["pants-backend-clojure==0.4.0"]
 backend_packages = [
     "pants_backend_clojure",
 ]
@@ -689,7 +689,7 @@ find_links = [
 
 After rebuilding the wheel, run Pants once with `--no-pantsd --no-local-cache` in the consuming
 project. Pants remembers the plugins it has resolved by their requirement
-(`pants-backend-clojure==0.3.0`), not by what is in the wheel, so a wheel rebuilt under the
+(`pants-backend-clojure==0.4.0`), not by what is in the wheel, so a wheel rebuilt under the
 same version is otherwise not installed again (`[GLOBAL].plugins_force_resolve` does not
 change that).
 
