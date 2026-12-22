@@ -1,6 +1,7 @@
 > This repo is a fork of [enragedginger/pants_backend_clojure](https://github.com/enragedginger/pants_backend_clojure). The things I've changed are:
 >
 > - Added some `nrepl` options to enable injecting the nrepl jar and cider-nrepl middleware. Upstream PR: <https://github.com/enragedginger/pants_backend_clojure/pull/24>
+> - Don't include deploy jar on classpath when starting repl
 
 # pants-backend-clojure
 
