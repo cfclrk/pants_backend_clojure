@@ -42,6 +42,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `pants export --resolve=<resolve>` works for the resolves of `[jvm].resolves`. It writes the
+  JARs of the resolve and a `classpath` file to `dist/export/jvm/<resolve>/`, for clojure-lsp and
+  other tools that take a classpath. See "Exporting a classpath" in the README.
 - `[clj-kondo].library_configs_only` uses the clj-kondo configuration that libraries ship without
   analysing their code, to match a setup that runs `clj-kondo --copy-configs --skip-lint`.
 - `[clojure-test-runner].precompile_libraries` and `precompile_exclude`: see "Changed".

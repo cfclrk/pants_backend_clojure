@@ -207,6 +207,12 @@ First-party Java and Scala sources are not in the file. They have to be compiled
 Clojure can use them, which Pants does and a `deps.edn` cannot ask for. For a REPL that has
 your compiled Java on its classpath, use `pants repl` (see [REPL usage](./repl-usage.md)).
 
+## Tools that take a classpath
+
+A `deps.edn` leaves the versions of transitive dependencies to the Clojure CLI. For a tool that
+takes a classpath, such as clojure-lsp, `pants export --resolve=<resolve>` gives exactly the
+lockfile's JARs (see "Exporting a classpath" in the README).
+
 ## Regenerating
 
 The file goes out of date when a `jvm_artifact` or a lockfile changes, when a source root is
